@@ -18,7 +18,12 @@ const PracticeQuestionPage = () => {
     const [originalNotes, setOriginalNotes] = useState(''); // To check for changes
     const [savingNotes, setSavingNotes] = useState(false);
 
-    const { status, startRecording, stopRecording, mediaBlobUrl } = useReactMediaRecorder({ audio: true });
+    const supportsWebm = typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('audio/webm;codecs=opus');
+    const { status, startRecording, stopRecording, mediaBlobUrl } = useReactMediaRecorder({
+        audio: true,
+        mediaRecorderOptions: supportsWebm ? { mimeType: 'audio/webm;codecs=opus' } : undefined,
+        blobPropertyBag: { type: supportsWebm ? 'audio/webm' : 'audio/mp4' }
+    });
 
     useEffect(() => {
         const fetchQuestion = async () => {
@@ -70,8 +75,9 @@ const PracticeQuestionPage = () => {
         setProcessing(true);
         try {
             const audioBlob = await fetch(mediaBlobUrl).then(r => r.blob());
+            const ext = audioBlob.type.includes('mp4') ? 'mp4' : audioBlob.type.includes('ogg') ? 'ogg' : audioBlob.type.includes('wav') ? 'wav' : 'webm';
             const formData = new FormData();
-            formData.append('audio', audioBlob, 'practice.wav');
+            formData.append('audio', audioBlob, `practice.${ext}`);
             formData.append('question', question.question);
             formData.append('notes', notes); // Use current notes
             formData.append('jobId', jobId);
@@ -83,7 +89,7 @@ const PracticeQuestionPage = () => {
             setAnalysis(res.data);
         } catch (error) {
             console.error(error);
-            alert("Analysis failed. Please try again.");
+            alert(error.response?.data?.message || "Analysis failed. Please try again.");
         } finally {
             setProcessing(false);
         }

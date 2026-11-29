@@ -2,7 +2,7 @@
 
 QnAi is an advanced, AI-powered interview preparation platform designed to help users ace their Job, College, or Scholarship interviews.
 
-It uses **Gemini AI** for intelligent context-aware questioning, analysis, and scoring, and **ElevenLabs Scribe V2** for realistic voice agents, creating a seamless voice-first practice environment.
+It uses **Groq** (with automatic model discovery for LLM reasoning and Whisper speech-to-text) and **Browser Speech Synthesis** for voice responses, creating a fast voice-first practice environment.
 
 ## ✨ Features
 
@@ -37,8 +37,8 @@ It uses **Gemini AI** for intelligent context-aware questioning, analysis, and s
 *   **Backend**: Node.js, Express.js
 *   **Database**: MongoDB (Mongoose)
 *   **AI & ML**: 
-    *   **Google Gemini 2.5 Flash**: Complex reasoning, scoring, and feedback generation.
-    *   **ElevenLabs**: High-quality Text-to-Speech (TTS) and Speech-to-Text (STT/Scribe).
+    *   **Groq API**: Dynamic model selection for interview conversation, question generation, scoring, and Whisper speech-to-text (STT).
+    *   **Web Speech API**: Local browser Text-to-Speech (TTS) for instant AI voice playback.
 *   **Authentication**: JWT, bcryptjs
 
 ---
@@ -51,7 +51,7 @@ Follow these steps to set up the project locally.
 
 *   Node.js (v18+)
 *   MongoDB (Local or Atlas URI)
-*   API Keys for **Google Gemini** and **ElevenLabs**.
+*   API Key for **Groq** (`GROQ_API_KEY`).
 
 ### 1. Backend Setup
 
@@ -71,9 +71,8 @@ Follow these steps to set up the project locally.
     PORT=5000
     MONGO_URI=your_mongodb_connection_string
     JWT_SECRET=your_super_secret_jwt_key
-    GEMINI_API_KEY=your_google_gemini_api_key
-    ELEVENLABS_API_KEY=your_elevenlabs_api_key
-    FRONTEND_URL=http://localhost:5173
+    GROQ_API_KEY=your_groq_api_key
+    CLIENT_URL=http://localhost:5173
     ```
 
 4.  Start the backend server:

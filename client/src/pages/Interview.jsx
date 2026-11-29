@@ -1,12 +1,10 @@
 import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { useReactMediaRecorder } from 'react-media-recorder';
 import ReactMarkdown from 'react-markdown';
 import api from '../services/api';
 import Modal from '../components/Modal';
 
 const Interview = () => {
-    // ... existing state ... 
     const { id } = useParams();
     const navigate = useNavigate();
     const [session, setSession] = useState(null);
@@ -14,42 +12,43 @@ const Interview = () => {
     const [isProcessing, setProcessing] = useState(false);
     const [aiSpeaking, setAiSpeaking] = useState(false);
 
-    // Initial Overlay State
+    // Recording State (uploaded on stop, no live streaming STT)
+    const [isRecording, setIsRecording] = useState(false);
+
+    // Overlay State
     const [hasStarted, setHasStarted] = useState(false);
-    const [pendingAudio, setPendingAudio] = useState(null);
+    const [pendingGreeting, setPendingGreeting] = useState('');
+    const [focusSector, setFocusSector] = useState('');
 
     // Modal State
     const [showEndModal, setShowEndModal] = useState(false);
 
-    const audioRef = useRef(new Audio());
-
-    // Media Recorder
-    const {
-        status,
-        startRecording,
-        stopRecording,
-        mediaBlobUrl,
-        clearBlobUrl
-    } = useReactMediaRecorder({ audio: true });
+    const mediaRecorderRef = useRef(null);
+    const streamRef = useRef(null);
+    const audioChunksRef = useRef([]);
+    const recordingMimeRef = useRef('audio/webm');
+    const utteranceRef = useRef(null);
 
     useEffect(() => {
         fetchSession();
 
-        // Cleanup function to stop audio when unmounting
+        // Pre-warm local browser speech synthesis voice list
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+            window.speechSynthesis.getVoices();
+        }
+
         return () => {
-            if (audioRef.current) {
-                audioRef.current.pause();
-                audioRef.current.src = "";
+            if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+                window.speechSynthesis.cancel();
+            }
+            if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+                mediaRecorderRef.current.stop();
+            }
+            if (streamRef.current) {
+                streamRef.current.getTracks().forEach(track => track.stop());
             }
         };
     }, [id]);
-
-    useEffect(() => {
-        // Trigger send immediately when recording stops and URL is ready
-        if (status === 'stopped' && mediaBlobUrl) {
-            sendAnswer();
-        }
-    }, [mediaBlobUrl, status]);
 
     const fetchSession = async () => {
         try {
@@ -57,11 +56,10 @@ const Interview = () => {
             setSession(res.data);
             setMessages(res.data.messages || []);
 
-            // Queue greeting audio if it exists and is the only message
             if (res.data.messages && res.data.messages.length === 1) {
                 const greeting = res.data.messages[0];
-                if (greeting.role === 'ai' && greeting.audio) {
-                    setPendingAudio(greeting.audio);
+                if (greeting.role === 'ai' && greeting.content) {
+                    setPendingGreeting(greeting.content);
                 }
             }
         } catch (error) {
@@ -70,40 +68,132 @@ const Interview = () => {
         }
     };
 
-    const playAudio = (audioBase64) => {
-        if (!audioBase64) return;
+    const stopSpeaking = () => {
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+            window.speechSynthesis.cancel();
+        }
+        utteranceRef.current = null;
+        setAiSpeaking(false);
+    };
+
+    const speakText = (text) => {
+        if (!text || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+            return;
+        }
 
         try {
-            const byteCharacters = atob(audioBase64);
-            const byteNumbers = new Array(byteCharacters.length);
-            for (let i = 0; i < byteCharacters.length; i++) {
-                byteNumbers[i] = byteCharacters.charCodeAt(i);
+            window.speechSynthesis.cancel();
+
+            // Strip markdown formatting so local TTS reads cleanly
+            const cleanText = text
+                .replace(/[*_`#>-]/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+
+            if (!cleanText) return;
+
+            const utterance = new SpeechSynthesisUtterance(cleanText);
+            const voices = window.speechSynthesis.getVoices();
+            const preferredVoice =
+                voices.find(v => v.lang.startsWith('en') && /natural|neural|google|aria|jenny|samantha/i.test(v.name)) ||
+                voices.find(v => v.lang.startsWith('en-US')) ||
+                voices.find(v => v.lang.startsWith('en'));
+
+            if (preferredVoice) {
+                utterance.voice = preferredVoice;
             }
-            const byteArray = new Uint8Array(byteNumbers);
-            const blob = new Blob([byteArray], { type: 'audio/mpeg' });
-            const url = URL.createObjectURL(blob);
+            utterance.lang = 'en-US';
+            utterance.rate = 1.0;
 
-            audioRef.current.src = url;
-            audioRef.current.play().catch(e => console.error("Playback failed:", e));
-            setAiSpeaking(true);
-
-            audioRef.current.onended = () => {
+            utterance.onstart = () => setAiSpeaking(true);
+            utterance.onend = () => {
+                utteranceRef.current = null;
                 setAiSpeaking(false);
             };
+            utterance.onerror = () => {
+                utteranceRef.current = null;
+                setAiSpeaking(false);
+            };
+
+            utteranceRef.current = utterance;
+            setAiSpeaking(true);
+            window.speechSynthesis.speak(utterance);
         } catch (e) {
-            console.error("Audio decode error:", e);
+            console.error('Local TTS error:', e);
+            setAiSpeaking(false);
         }
     };
 
-    const sendAnswer = async () => {
-        if (!mediaBlobUrl) return;
+    const startRecording = async () => {
+        try {
+            stopSpeaking();
+
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            streamRef.current = stream;
+            audioChunksRef.current = [];
+
+            const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+                ? 'audio/webm;codecs=opus'
+                : MediaRecorder.isTypeSupported('audio/webm')
+                    ? 'audio/webm'
+                    : MediaRecorder.isTypeSupported('audio/mp4')
+                        ? 'audio/mp4'
+                        : '';
+
+            recordingMimeRef.current = mimeType || 'audio/webm';
+            const recorder = mimeType
+                ? new MediaRecorder(stream, { mimeType })
+                : new MediaRecorder(stream);
+
+            mediaRecorderRef.current = recorder;
+
+            recorder.addEventListener('dataavailable', (e) => {
+                if (e.data && e.data.size > 0) {
+                    audioChunksRef.current.push(e.data);
+                }
+            });
+
+            recorder.addEventListener('stop', () => {
+                if (streamRef.current) {
+                    streamRef.current.getTracks().forEach(track => track.stop());
+                    streamRef.current = null;
+                }
+
+                const blob = new Blob(audioChunksRef.current, { type: recordingMimeRef.current });
+                audioChunksRef.current = [];
+                sendAudioAnswer(blob);
+            });
+
+            recorder.start();
+            setIsRecording(true);
+        } catch (e) {
+            console.error('Mic access denied:', e);
+            alert('Could not access microphone.');
+        }
+    };
+
+    const stopRecording = () => {
+        if (!mediaRecorderRef.current || mediaRecorderRef.current.state === 'inactive') return;
+        setIsRecording(false);
+        mediaRecorderRef.current.stop();
+    };
+
+    const sendAudioAnswer = async (audioBlob) => {
+        if (!audioBlob || audioBlob.size === 0) {
+            alert('No audio recorded. Please try again.');
+            return;
+        }
+
         setProcessing(true);
 
         try {
-            const audioBlob = await fetch(mediaBlobUrl).then(r => r.blob());
+            const ext = recordingMimeRef.current.includes('mp4') ? 'mp4' : 'webm';
             const formData = new FormData();
+            formData.append('audio', audioBlob, `answer.${ext}`);
             formData.append('sessionId', id);
-            formData.append('audio', audioBlob, 'answer.wav');
+            if (focusSector) {
+                formData.append('focusSector', focusSector);
+            }
 
             const res = await api.post('/interview/answer', formData, {
                 headers: { 'Content-Type': 'multipart/form-data' }
@@ -111,15 +201,12 @@ const Interview = () => {
 
             setMessages(res.data.history);
 
-            // Play the AI Audio if present
-            if (res.data.aiAudio) {
-                playAudio(res.data.aiAudio);
+            if (res.data.aiText) {
+                speakText(res.data.aiText);
             }
-
-            clearBlobUrl();
         } catch (error) {
             console.error(error);
-            alert('Failed to submit answer');
+            alert(error.response?.data?.message || 'Failed to submit answer');
         } finally {
             setProcessing(false);
         }
@@ -127,10 +214,9 @@ const Interview = () => {
 
     const handleStartInterview = () => {
         setHasStarted(true);
-        if (pendingAudio) {
-            // Small delay to ensure browser acknowledges interaction
-            setTimeout(() => playAudio(pendingAudio), 100);
-            setPendingAudio(null);
+        if (pendingGreeting) {
+            setTimeout(() => speakText(pendingGreeting), 100);
+            setPendingGreeting('');
         }
     };
 
@@ -140,12 +226,13 @@ const Interview = () => {
 
     const handleEndInterview = async () => {
         setShowEndModal(false);
+        stopSpeaking();
         setProcessing(true);
         try {
-            const res = await api.post('/interview/end', { sessionId: id });
+            await api.post('/interview/end', { sessionId: id });
             navigate(`/analysis/${id}`);
         } catch (error) {
-            console.error("End Interview Error:", error);
+            console.error('End Interview Error:', error);
         } finally {
             setProcessing(false);
         }
@@ -166,9 +253,24 @@ const Interview = () => {
             }}>
                 <div className="glass-panel" style={{ padding: '3rem', textAlign: 'center', maxWidth: '400px' }}>
                     <h1 style={{ marginBottom: '1rem' }}>Ready?</h1>
-                    <p style={{ color: 'var(--text-secondary)', marginBottom: '2rem' }}>
+                    <p style={{ color: 'var(--text-secondary)', marginBottom: '1rem' }}>
                         Click to join the interview call. The AI interviewer will greet you immediately.
                     </p>
+
+                    <div style={{ marginBottom: '2rem', textAlign: 'left' }}>
+                        <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
+                            Focus Sector / Area (Optional):
+                        </label>
+                        <input
+                            type="text"
+                            value={focusSector}
+                            onChange={(e) => setFocusSector(e.target.value)}
+                            placeholder="e.g. Strategy, System Design, Communication"
+                            className="form-input"
+                            style={{ width: '100%', padding: '0.8rem', borderRadius: '0.5rem', background: 'rgba(0,0,0,0.2)', border: '1px solid var(--border-color)', color: 'white' }}
+                        />
+                    </div>
+
                     <button
                         onClick={handleStartInterview}
                         className="btn btn-primary"
@@ -184,7 +286,6 @@ const Interview = () => {
         );
     }
 
-    // Get latest AI message text for display
     const latestAiMessage = messages.slice().reverse().find(m => m.role === 'ai');
 
     return (
@@ -193,7 +294,7 @@ const Interview = () => {
             {/* Header - Minimal */}
             <div style={{ padding: '1.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', zIndex: 10 }}>
                 <h2 className="text-gradient" style={{ margin: 0 }}>QnAi Call</h2>
-                <div style={{ display: 'flex', gap: '1rem' }}>
+                <div style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>
                     <button
                         onClick={confirmEndInterview}
                         className="btn btn-primary"
@@ -202,7 +303,7 @@ const Interview = () => {
                     >
                         {isProcessing ? 'Analyzing...' : 'End & Get Report'}
                     </button>
-                    <button onClick={() => navigate('/')} className="btn btn-secondary" style={{ padding: '0.5rem 1rem' }}>Exit</button>
+                    <button onClick={() => { stopSpeaking(); navigate('/'); }} className="btn btn-secondary" style={{ padding: '0.5rem 1rem' }}>Exit</button>
                 </div>
             </div>
 
@@ -249,7 +350,6 @@ const Interview = () => {
                         alignItems: 'center',
                         justifyContent: 'center'
                     }}>
-                        {/* Inner Icon or Face */}
                         {aiSpeaking ? (
                             <div style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
                                 <div style={{ width: '8px', height: '40px', background: 'white', animation: 'float 0.5s infinite' }}></div>
@@ -263,23 +363,26 @@ const Interview = () => {
                 </div>
 
                 {/* Status Text */}
-                <div style={{ marginTop: '3rem', textAlign: 'center', minHeight: '80px', width: '100%', padding: '0 2rem' }}>
+                <div style={{ marginTop: '2rem', textAlign: 'center', minHeight: '80px', width: '100%', padding: '0 2rem' }}>
                     <h3 style={{ fontSize: '1.5rem', fontWeight: '400', color: 'var(--text-secondary)' }}>
-                        {aiSpeaking ? "AI is speaking..." :
-                            isProcessing ? "Thinking..." :
-                                status === 'recording' ? "Listening..." : "Tap mic to speak"}
+                        {aiSpeaking ? 'AI is speaking...' :
+                            isProcessing ? 'Thinking...' :
+                                isRecording ? 'Listening... Tap stop when done' : 'Tap mic to answer or ask a clarifying question'}
                     </h3>
-                    {latestAiMessage && !aiSpeaking && !isProcessing && status !== 'recording' && (
+
+                    {latestAiMessage && !isProcessing && !isRecording && (
                         <div style={{
                             maxWidth: '700px',
-                            margin: '0 auto',
+                            margin: '1rem auto 0',
                             opacity: 0.9,
                             padding: '1.5rem',
                             lineHeight: '1.6',
                             background: 'rgba(0,0,0,0.3)',
                             borderRadius: '1rem',
                             backdropFilter: 'blur(10px)',
-                            border: '1px solid var(--glass-border)'
+                            border: '1px solid var(--glass-border)',
+                            maxHeight: '200px',
+                            overflowY: 'auto'
                         }}>
                             <ReactMarkdown>{latestAiMessage.content}</ReactMarkdown>
                         </div>
@@ -291,13 +394,13 @@ const Interview = () => {
             {/* Controls - Bottom */}
             <div style={{ padding: '3rem', display: 'flex', justifyContent: 'center' }}>
                 <button
-                    onClick={status === 'recording' ? stopRecording : startRecording}
-                    disabled={isProcessing || aiSpeaking}
+                    onClick={isRecording ? stopRecording : startRecording}
+                    disabled={isProcessing}
                     style={{
                         width: '80px',
                         height: '80px',
                         borderRadius: '50%',
-                        background: status === 'recording' ? 'var(--error-color)' : 'var(--accent-color)',
+                        background: isRecording ? 'var(--error-color)' : 'var(--accent-color)',
                         color: 'white',
                         fontSize: '2rem',
                         display: 'flex',
@@ -307,7 +410,7 @@ const Interview = () => {
                         transition: 'all 0.2s'
                     }}
                 >
-                    {status === 'recording' ? '■' : '🎤'}
+                    {isRecording ? '■' : '🎤'}
                 </button>
             </div>
 

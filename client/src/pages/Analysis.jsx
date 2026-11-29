@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
+import ReactMarkdown from 'react-markdown';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 
@@ -103,7 +104,9 @@ const Analysis = () => {
 
                 <div style={{ marginBottom: '2rem' }}>
                     <h3>Feedback Summary</h3>
-                    <p style={{ lineHeight: '1.6', fontSize: '1.1rem' }}>{analysis.feedback}</p>
+                    <div style={{ lineHeight: '1.6', fontSize: '1.1rem' }}>
+                        <ReactMarkdown>{analysis.feedback}</ReactMarkdown>
+                    </div>
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '2rem' }}>

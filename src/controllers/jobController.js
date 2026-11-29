@@ -1,8 +1,8 @@
 const JobApplication = require('../models/JobApplication');
 const User = require('../models/User');
-const { robustGeminiRequest } = require('../utils/geminiHelper');
-const { ElevenLabsClient } = require('elevenlabs');
-const { Blob } = require('buffer');
+const { robustGroqChat } = require('../utils/groqHelper');
+const { transcribeAudio } = require('../utils/audioHelper');
+
 
 // @desc Create new Job Application
 // @route POST /api/jobs
@@ -92,17 +92,20 @@ const generateQuestions = async (req, res) => {
         Job/Context Description: ${job.description}
         Role Title: ${job.jobTitle} at ${job.company}
 
-        Output STRICT JSON array:
-        [
-            { "question": "Question text...", "aiExpectedAnswer": "Short hint on what a good answer includes" }
-        ]
+        Output STRICT JSON object with a "questions" array:
+        {
+            "questions": [
+                { "question": "Question text...", "aiExpectedAnswer": "Short hint on what a good answer includes" }
+            ]
+        }
         `;
 
-        const text = await robustGeminiRequest(prompt, { jsonMode: true });
+        const text = await robustGroqChat(prompt, { jsonObject: true });
         // Cleanup markdown if helper didn't handle it perfectly (jsonMode usually handles it but removal is safe)
         const cleanText = text.replace(/```json/g, '').replace(/```/g, '').trim();
 
-        let questions = JSON.parse(cleanText);
+        const parsed = JSON.parse(cleanText);
+        const questions = Array.isArray(parsed) ? parsed : (parsed.questions || []);
 
         // Append to existing questions or replace? User request implies "list of questions... can be edited".
         // Let's append new ones to the list.
@@ -113,7 +116,7 @@ const generateQuestions = async (req, res) => {
 
     } catch (error) {
         console.error("AI Generation Error:", error);
-        res.status(500).json({ message: 'Failed to generate questions' });
+        res.status(500).json({ message: error.message || 'Failed to generate questions' });
     }
 };
 
@@ -147,27 +150,18 @@ const analyzePracticeAnswer = async (req, res) => {
     try {
         const { question, notes, audio, jobId, questionId } = req.body;
 
-        // Transcription (Reuse ElevenLabs Client)
-        const { ElevenLabsClient } = require('elevenlabs');
-        const { Blob } = require('buffer');
-
         // Use uploaded file if present, otherwise handle error
         if (!req.file) {
             return res.status(400).json({ message: 'No audio file uploaded' });
         }
 
-        const elevenLabsClient = new ElevenLabsClient({ apiKey: process.env.ELEVENLABS_API_KEY });
-        const audioBlob = new Blob([req.file.buffer], { type: req.file.mimetype });
+        const userAnswer = await transcribeAudio(req.file.buffer, req.file.mimetype);
 
-        const scribe = await elevenLabsClient.speechToText.convert({
-            file: audioBlob,
-            model_id: "scribe_v2",
-            tag_audio_events: true, // Changed to false for cleaner text
-            language_code: "eng"
-        });
-        const userAnswer = scribe.text;
+        if (!userAnswer) {
+            return res.status(400).json({ message: 'Could not transcribe audio. Please speak clearly and try again.' });
+        }
 
-        // Analysis with Gemini
+        // Analysis with Groq
         const prompt = `
         Evaluate this answer to an interview question.
         
@@ -196,7 +190,7 @@ const analyzePracticeAnswer = async (req, res) => {
         }
         `;
 
-        const text = await robustGeminiRequest(prompt, { jsonMode: true });
+        const text = await robustGroqChat(prompt, { jsonObject: true });
         const cleanText = text.replace(/```json/g, '').replace(/```/g, '').trim();
         const analysis = JSON.parse(cleanText);
 
@@ -221,7 +215,7 @@ const analyzePracticeAnswer = async (req, res) => {
 
     } catch (error) {
         console.error("Practice Error:", error);
-        res.status(500).json({ message: 'Analysis failed' });
+        res.status(500).json({ message: error.message || 'Analysis failed' });
     }
     // Removed duplicate }
     // Ensure catch closes the function correctly 

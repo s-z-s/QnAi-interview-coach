@@ -19,6 +19,10 @@ const sessionSchema = mongoose.Schema({
         type: String,
         required: false // Now optional as it lives in JobApplication
     },
+    focusSector: {
+        type: String,
+        default: ''
+    },
     messages: [{
         role: {
             type: String, // 'ai' or 'user'

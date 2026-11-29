@@ -73,7 +73,7 @@ const JobDetailsPage = () => {
                     onCancel: () => setModalConfig(prev => ({ ...prev, isOpen: false }))
                 });
             } else {
-                alert("Failed to generate questions. Ensure Job Description is detailed enough.");
+                alert(error.response?.data?.message || "Failed to generate questions. Please try again.");
             }
         } finally {
             setGenerating(false);

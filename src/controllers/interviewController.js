@@ -1,104 +1,28 @@
 const Session = require('../models/Session');
 const User = require('../models/User');
-const { ElevenLabsClient } = require('elevenlabs');
+const { robustGroqChat } = require('../utils/groqHelper');
+const { transcribeAudio } = require('../utils/audioHelper');
 
-const { robustGeminiRequest } = require('../utils/geminiHelper');
-// const { GoogleGenerativeAI } = require('@google/genai'); // Removed direct import
-
-const elevenLabsClient = new ElevenLabsClient({ apiKey: process.env.ELEVENLABS_API_KEY });
-
-// Initialize Gemini
-// Note: Adapting to whatever "Gemini 3 Pro" entails. If it's a specific model name, I'll use "gemini-1.5-pro-latest" or similar as placeholder if "gemini-3-pro" isn't standard yet, or stick to user request if they are sure.
-// User request: "Use Gemini 3 Pro (@google/genai) ... system instruction: ..."
-// Assuming the model name to pass is something like "gemini-3-pro" or "gemini-pro-experimental".
-// I will use "gemini-1.5-pro" as a safe robust default if 3 is not out, but I should try to use the name "gemini-3-pro" if that's what they mean. 
-// ACTUALLY, "Gemini 3 Pro" in 2026 (current time in prompt is 2026!) is likely real. I will use "gemini-3-pro".
-
-// New SDK usage might differ slightly, but I'll stick to a common pattern or the one for @google/genai if I knew it.
-// Since I can't browse docs effectively for a 2026 SDK, I'll use a generic wrapper approach.
-
-// Node.js < 20 might need explicit import, but let's try standard global or 'buffer'
-const { Blob } = require('buffer');
-
-// **TRANSCRIPTION FUNCTION**
-async function transcribeAudio(audioBuffer, mimetype) {
+// **GROQ AI FUNCTION**
+async function getAIResponse(history, latestUserMessage, cvText, jobDescription, purpose = 'Job Interview', focusSector = '') {
     try {
-        // Convert Buffer to Blob for the SDK
-        const audioBlob = new Blob([audioBuffer], { type: mimetype });
+        const systemInstruction = `You are an empathetic interview coach conducting a ${purpose}.
+Your goal is to simulate a realistic, conversational interview.
 
-        console.log(`Transcribing audio size: ${audioBuffer.length}, mime: ${mimetype}`);
+Context:
+CV: ${cvText}
+Job Description: ${jobDescription}
+${focusSector ? `\nCRITICAL FOCUS AREA: The candidate wants to specifically focus on the "${focusSector}" sector/topic. Base your interview questions heavily around this topic.` : ''}
 
-        const response = await elevenLabsClient.speechToText.convert({
-            file: audioBlob,
-            model_id: "scribe_v2",
-            tag_audio_events: true,
-            language_code: "eng"
-        });
-        return response.text;
-    } catch (error) {
-        console.error("Transcription Error:", error);
-        // Throw the actual error message so we can see it in the response
-        throw new Error(`Failed to transcribe audio: ${error.message}`);
-    }
-}
+CRITICAL BEHAVIORAL RULE:
+The user just provided a response. 
+- If their response is an ACTUAL ANSWER to your interview question, acknowledge it briefly and proceed to ask the NEXT logical question.
+- If their response is a CLARIFYING QUESTION (e.g., asking for more details about the role, what you mean, or for an example), answer their question directly, concisely, and wait for them to give their final answer. DO NOT ask a new interview question. Wait.
 
-// **TTS FUNCTION**
-// **TTS FUNCTION**
-async function generateAudio(text) {
-    try {
-        const audioStream = await elevenLabsClient.textToSpeech.convert("JBFqnCBsd6RMkjVDRZzb", {
-            output_format: "mp3_44100_128",
-            model_id: "eleven_turbo_v2_5", // Low latency model
-            text: text
-        });
-
-        // Convert stream to Buffer/Base64
-        const chunks = [];
-        for await (const chunk of audioStream) {
-            chunks.push(chunk);
-        }
-        const audioBuffer = Buffer.concat(chunks);
-        return audioBuffer.toString('base64');
-    } catch (error) {
-        console.error("TTS Error:", error);
-        // We don't want to crash the whole response if audio fails, just return null audio
-        return null;
-    }
-}
-
-// **GEMINI FUNCTION**
-// **GEMINI FUNCTION**
-async function getAIResponse(history, latestUserMessage, cvText, jobDescription, purpose = 'Job Interview') {
-    try {
-        const systemInstruction = `You are an empathetic interview coach conducting a ${purpose}. Keep questions short. Analyze the user's answer for content and tone before asking the next question.`;
-        const context = `
-      Context:
-      CV: ${cvText}
-      Job Description: ${jobDescription}
-    `;
-
-        // Gemini requires history to start with 'user'.
-        // Filter out any initial AI messages if they don't have a preceding user message.
-        // Or, simpler: Just ensure the history array passed to Gemini works.
-        // If history[0].role === 'ai', we must prepend a dummy user message or the context as a user message.
-
-        // Let's Clean the history:
-        // 1. Map 'ai' -> 'model' (handled in helper, but let's be sure of structure)
-        // 2. Ensure alternating User-Model
-
-        // Actually, the easiest fix is to include the Context as the VERY FIRST User message in the history.
-        // Then the rest of the history (AI greeting, etc) follows naturally.
+Always keep questions and answers extremely short, conversational, and under 3 sentences.`;
 
         let validHistory = [];
 
-        // Prepend context as first user message
-        validHistory.push({
-            role: 'user',
-            content: `Start the interview. ${context}`
-        });
-
-        // Add the existing history
-        // verify history structure is {role: 'ai'|'user', content: string}
         if (history && history.length > 0) {
             history.forEach(msg => {
                 validHistory.push({
@@ -108,25 +32,15 @@ async function getAIResponse(history, latestUserMessage, cvText, jobDescription,
             });
         }
 
-        // Now validHistory starts with User.
-        // If the *actual* DB history started with AI (greeting), it will be the second message (Model), which is valid (User -> Model).
-
-        // However, robustGeminiRequest appends latestUserMessage to the prompt.
-        // So we just need to pass the validHistory as the history.
-
-        // Wait, if I add context to history, I shouldn't add it to the prompt again?
-        // robustGeminiRequest uses `chat.sendMessage(prompt)`.
-
-        // Let's Pass the clean history.
-
-        const responseText = await robustGeminiRequest(latestUserMessage, {
-            history: validHistory, // Now guaranteed to start with User
-            systemInstruction: systemInstruction
+        const responseText = await robustGroqChat(latestUserMessage, {
+            history: validHistory,
+            systemInstruction: systemInstruction,
+            preferFast: true
         });
 
         return responseText;
     } catch (error) {
-        console.error("Gemini Error:", error);
+        console.error("AI Generation Error:", error);
         return "I'm having trouble connecting to my brain right now. Please continue.";
     }
 }
@@ -178,13 +92,6 @@ const startSession = async (req, res) => {
                 initialGreeting = "Hello! I've reviewed your CV and the job details. I'm ready to start the interview. Please tell me a little about yourself.";
                 break;
         }
-        let audioBase64 = null;
-        try {
-            audioBase64 = await generateAudio(initialGreeting);
-        } catch (e) {
-            console.error("Initial Audio Generation Failed:", e);
-        }
-
         // 3. Create Session
         const session = await Session.create({
             userId: req.user.id,
@@ -193,13 +100,11 @@ const startSession = async (req, res) => {
             jobApplicationId: jobApplicationId,
             messages: [{
                 role: 'ai',
-                content: initialGreeting,
-                audio: audioBase64 // Schema stores string, good.
+                content: initialGreeting
             }]
         });
 
         // 4. Return Session
-        // Ensure audio is sent (if not stored in DB, we'd attach it here, but we stored it in messages[0].audio)
         res.status(201).json(session);
 
     } catch (error) {
@@ -242,39 +147,47 @@ const handleAnswer = async (req, res) => {
             return res.status(401).json({ message: 'Not authorized' });
         }
 
-        // 2. Transcribe Audio
-        if (!req.file) {
-            return res.status(400).json({ message: 'No audio file uploaded' });
+        // 2. Transcribe Audio or use text
+        let userText = req.body.userText;
+
+        if (!userText || userText.trim() === '') {
+            if (!req.file) {
+                return res.status(400).json({ message: 'No audio file or text provided' });
+            }
+            console.log("Transcribing uploaded interview answer...");
+            userText = await transcribeAudio(req.file.buffer, req.file.mimetype);
         }
 
-        console.log("Starting transcription...");
-        // Transcribe
-        const userText = await transcribeAudio(req.file.buffer, req.file.mimetype);
-        console.log("Transcription result:", userText);
+        if (!userText || !userText.trim()) {
+            return res.status(400).json({ message: 'Could not transcribe audio. Please speak clearly and try again.' });
+        }
+
+        console.log("Answer processed:", userText);
 
         // Save User Message
         session.messages.push({
             role: 'user',
             content: userText,
-            // audioUrl: ... (We could upload to S3/Cloudinary here, but skipping for MVP as requested just "handle audio")
         });
+
+        // Handle Focus Sector
+        let focusSector = req.body.focusSector;
+        if (focusSector && !session.focusSector) {
+            session.focusSector = focusSector;
+        } else if (session.focusSector) {
+            focusSector = session.focusSector;
+        }
 
         // 3. Get AI Response
         console.log("Preparing AI response...");
         const history = session.messages.slice(0, -1); // All except the new one
 
-        // Use the simplified getAIResponse function which now uses the robust helper
-        const aiText = await getAIResponse(history, userText, session.cvText, session.jobDescription, req.user.purpose);
+        const aiText = await getAIResponse(history, userText, session.cvText, session.jobDescription, req.user.purpose, focusSector);
 
-        // 4. Generate AI Audio (TTS)
-        console.log("Generating AI Audio...");
-        const aiAudioBase64 = await generateAudio(aiText);
-
-        // 5. Save AI Response
+        // 4. Save AI Response (TTS handled locally in browser)
         session.messages.push({
             role: 'ai',
-            content: aiText,
-            audio: aiAudioBase64
+            content: aiText
         });
 
         await session.save();
@@ -282,7 +195,6 @@ const handleAnswer = async (req, res) => {
         res.json({
             userText,
             aiText,
-            aiAudio: aiAudioBase64, // Send base64 back to client
             history: session.messages
         });
 
@@ -310,7 +222,7 @@ const endSession = async (req, res) => {
 
         console.log(`Ending session ${sessionId} for user ${req.user.id}`);
 
-        // Generate Analysis with Gemini
+        // Generate Analysis with Groq
         // We removed local GoogleGenerativeAI require as we use helper now
 
         const historyText = session.messages.map(m => `${m.role.toUpperCase()}: ${m.content}`).join('\n');
@@ -360,12 +272,12 @@ const endSession = async (req, res) => {
         }
         `;
 
-        const responseText = await robustGeminiRequest(prompt, { jsonMode: true });
+        const responseText = await robustGroqChat(prompt, { jsonObject: true });
         const cleanText = responseText.replace(/```json/g, '').replace(/```/g, '').trim();
 
         let analysisData;
         try {
-            analysisData = JSON.parse(responseText);
+            analysisData = JSON.parse(cleanText);
         } catch (e) {
             console.error("JSON Parse Error:", e);
             // Fallback

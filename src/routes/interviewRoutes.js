@@ -11,7 +11,7 @@ const {
     deleteSession
 } = require('../controllers/interviewController');
 
-// Configure Multer for memory storage (buffer is needed for ElevenLabs)
+// Configure Multer for memory storage (buffer is uploaded for transcription)
 const storage = multer.memoryStorage();
 const upload = multer({ storage: storage });
 
